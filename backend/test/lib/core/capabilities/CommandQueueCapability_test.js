@@ -149,6 +149,84 @@ describe("CommandQueueCapability", () => {
         assert.deepEqual(capabilities.MapSegmentationCapability.calls[0], ["1"]);
     });
 
+    it("hands over to a queued go-to while the robot is returning home", async () => {
+        queue.enqueueSegmentClean({segmentIds: ["1"]});
+        await tick();
+
+        queue.enqueueGoTo({x: 7, y: 8});
+        await tick();
+
+        // Still cleaning, so the go-to waits
+        assert.equal(capabilities.GoToLocationCapability.calls.length, 0);
+
+        robot.setStatus(STATUS.RETURNING);
+        await tick();
+
+        // The exit waypoint takes over before the robot docks
+        assert.equal(capabilities.GoToLocationCapability.calls.length, 1);
+        assert.deepEqual(capabilities.GoToLocationCapability.calls[0], {x: 7, y: 8});
+    });
+
+    it("hands over to a queued cleaning job while the robot is returning home", async () => {
+        queue.enqueueSegmentClean({segmentIds: ["1"]});
+        await tick();
+
+        queue.enqueueZoneClean({
+            zones: [{
+                points: {
+                    pA: {x: 0, y: 0},
+                    pB: {x: 1, y: 0},
+                    pC: {x: 1, y: 1},
+                    pD: {x: 0, y: 1}
+                }
+            }]
+        });
+        await tick();
+
+        assert.equal(capabilities.ZoneCleaningCapability.calls.length, 0);
+
+        robot.setStatus(STATUS.RETURNING);
+        await tick();
+
+        // The next cleaning job starts before the robot docks
+        assert.equal(capabilities.ZoneCleaningCapability.calls.length, 1);
+    });
+
+    it("hands over to a queued full clean while the robot is returning home", async () => {
+        queue.enqueueSegmentClean({segmentIds: ["1"]});
+        await tick();
+
+        queue.enqueueFullClean();
+        await tick();
+
+        robot.setStatus(STATUS.RETURNING);
+        await tick();
+
+        assert.equal(capabilities.BasicControlCapability.startCalls.length, 1);
+    });
+
+    it("does not hand over a queued home while the robot is returning home", async () => {
+        queue.enqueueSegmentClean({segmentIds: ["1"]});
+        await tick();
+
+        queue.enqueueHome();
+        await tick();
+
+        robot.setStatus(STATUS.RETURNING);
+        await tick();
+
+        // home is not a handoff command, so it stays queued until the robot docks
+        const pending = queue.getState().actions;
+        assert.equal(pending.length, 1);
+        assert.equal(pending[0].type, CommandQueueCapability.COMMAND_TYPE.HOME);
+        assert.equal(pending[0].state, CommandQueueCapability.COMMAND_STATE.PENDING);
+
+        robot.setStatus(STATUS.DOCKED);
+        await tick();
+
+        assert.equal(queue.getState().actions.length, 0);
+    });
+
     it("holds the queue while the robot is paused", async () => {
         robot.setStatus(STATUS.PAUSED);
         queue.enqueueFullClean();

@@ -420,7 +420,7 @@ class CommandQueueCapability extends ValetudoBasedCapability {
                     action.busyObserved = true;
                     clearTimeout(this.startTimeoutTimer);
                     this.startTimeoutTimer = undefined;
-                } else if (action.busyObserved && CommandQueueCapability.READY_STATUSES.includes(status)) {
+                } else if (action.busyObserved && this.isWorkFinished(action, status)) {
                     this.completeRunning();
 
                     return;
@@ -474,11 +474,19 @@ class CommandQueueCapability extends ValetudoBasedCapability {
             return;
         }
 
-        if (!CommandQueueCapability.READY_STATUSES.includes(status)) {
+        if (this.commandsBlocked()) {
             return;
         }
 
-        if (this.commandsBlocked()) {
+        if (this.canHandoffFrom(next, status)) {
+            // The robot is heading home after a job. A queued command (e.g. an exit waypoint
+            // or the next cleaning job) takes over now, before the robot docks.
+            this.dispatch(next);
+
+            return;
+        }
+
+        if (!CommandQueueCapability.READY_STATUSES.includes(status)) {
             return;
         }
 
@@ -713,6 +721,43 @@ class CommandQueueCapability extends ValetudoBasedCapability {
     }
 
     /**
+     * Whether the running action has finished its work in the given status.
+     *
+     * A cleaning job counts as finished as soon as the robot starts heading home, so
+     * that a queued navigation command can take over before the robot docks.
+     *
+     * @private
+     * @param {QueuedCommand} action
+     * @param {string|undefined} status
+     * @returns {boolean}
+     */
+    isWorkFinished(action, status) {
+        if (CommandQueueCapability.READY_STATUSES.includes(status)) {
+            return true;
+        }
+
+        return (
+            status === StatusStateAttribute.VALUE.RETURNING &&
+            CommandQueueCapability.CLEANING_COMMAND_TYPES.includes(action.type)
+        );
+    }
+
+    /**
+     * Whether the given action may take over while the robot is heading home.
+     *
+     * @private
+     * @param {QueuedCommand} action
+     * @param {string|undefined} status
+     * @returns {boolean}
+     */
+    canHandoffFrom(action, status) {
+        return (
+            status === StatusStateAttribute.VALUE.RETURNING &&
+            CommandQueueCapability.HANDOFF_COMMAND_TYPES.includes(action.type)
+        );
+    }
+
+    /**
      * @private
      * @returns {boolean}
      */
@@ -874,6 +919,22 @@ CommandQueueCapability.ACTIVE_STATUSES = [
     StatusStateAttribute.VALUE.RETURNING,
     StatusStateAttribute.VALUE.MOVING,
     StatusStateAttribute.VALUE.MANUAL_CONTROL
+];
+
+// Commands that may take over while the robot is heading home after a job, so that an
+// exit waypoint or the next cleaning job starts before the robot docks.
+CommandQueueCapability.HANDOFF_COMMAND_TYPES = [
+    CommandQueueCapability.COMMAND_TYPE.GO_TO,
+    CommandQueueCapability.COMMAND_TYPE.SEGMENT_CLEAN,
+    CommandQueueCapability.COMMAND_TYPE.ZONE_CLEAN,
+    CommandQueueCapability.COMMAND_TYPE.FULL_CLEAN
+];
+
+// The command types whose work is done once the robot starts heading home.
+CommandQueueCapability.CLEANING_COMMAND_TYPES = [
+    CommandQueueCapability.COMMAND_TYPE.SEGMENT_CLEAN,
+    CommandQueueCapability.COMMAND_TYPE.ZONE_CLEAN,
+    CommandQueueCapability.COMMAND_TYPE.FULL_CLEAN
 ];
 
 CommandQueueCapability.BLOCKING_CAPABILITY_TYPE = "S7MapToolsCapability";
