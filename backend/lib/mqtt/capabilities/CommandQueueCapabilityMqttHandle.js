@@ -1,5 +1,7 @@
 const CapabilityMqttHandle = require("./CapabilityMqttHandle");
+const ComponentType = require("../homeassistant/ComponentType");
 const DataType = require("../homie/DataType");
+const InLineHassComponent = require("../homeassistant/components/InLineHassComponent");
 const Logger = require("../../Logger");
 const PropertyMqttHandle = require("../handles/PropertyMqttHandle");
 
@@ -29,6 +31,27 @@ class CommandQueueCapabilityMqttHandle extends CapabilityMqttHandle {
                 return JSON.stringify(this.capability.getState());
             },
             helpText: "The current command queue as a JSON object."
+        }).also((prop) => {
+            this.controller.withHass((hass) => {
+                prop.attachHomeAssistantComponent(
+                    new InLineHassComponent({
+                        hass: hass,
+                        robot: this.robot,
+                        name: "CommandQueue",
+                        friendlyName: "Command queue",
+                        componentType: ComponentType.SENSOR,
+                        autoconf: {
+                            state_topic: prop.getBaseTopic(),
+                            value_template: "{{ value_json.actions | selectattr('state','in',['pending','running']) | list | count }}",
+                            icon: "mdi:playlist-play",
+                            unit_of_measurement: "commands",
+                            state_class: "measurement",
+                            json_attributes_topic: prop.getBaseTopic(),
+                            json_attributes_template: "{{ value }}"
+                        }
+                    })
+                );
+            });
         }));
 
         this.registerChild(new PropertyMqttHandle({
