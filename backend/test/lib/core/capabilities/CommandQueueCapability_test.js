@@ -234,17 +234,51 @@ describe("CommandQueueCapability", () => {
         assert.equal(queue.getState().actions.length, 0);
     });
 
-    it("holds the queue while the robot is paused", async () => {
-        robot.setStatus(STATUS.PAUSED);
+    it("holds commands queued before a pause until the robot is resumed or stopped", async () => {
+        robot.setStatus(STATUS.CLEANING);
         queue.enqueueFullClean();
+        robot.setStatus(STATUS.PAUSED);
         await tick();
 
         assert.equal(capabilities.BasicControlCapability.startCalls.length, 0);
+
+        // Further commands queue up behind it
+        queue.enqueueGoTo({x: 1, y: 1});
+        await tick();
+
+        assert.equal(capabilities.GoToLocationCapability.calls.length, 0);
 
         robot.setStatus(STATUS.IDLE);
         await tick();
 
         assert.equal(capabilities.BasicControlCapability.startCalls.length, 1);
+    });
+
+    it("replaces a paused job with a command sent to an empty queue", async () => {
+        robot.setStatus(STATUS.PAUSED);
+        queue.enqueueSegmentClean({segmentIds: ["1"]});
+        await tick();
+
+        assert.deepEqual(capabilities.MapSegmentationCapability.calls, [["1"]]);
+        assert.equal(queue.getState().actions[0].state, CommandQueueCapability.COMMAND_STATE.RUNNING);
+
+        // It is tracked like any other command
+        robot.setStatus(STATUS.IDLE);
+        await tick();
+
+        assert.equal(queue.getState().actions.length, 0);
+    });
+
+    it("does not replace a paused queued command", async () => {
+        queue.enqueueSegmentClean({segmentIds: ["1"]});
+        await tick();
+        robot.setStatus(STATUS.PAUSED);
+
+        queue.enqueueGoTo({x: 1, y: 1});
+        await tick();
+
+        assert.equal(capabilities.GoToLocationCapability.calls.length, 0);
+        assert.equal(queue.getState().actions[1].state, CommandQueueCapability.COMMAND_STATE.PENDING);
     });
 
     it("treats docking while already docked as a completed no-op", async () => {

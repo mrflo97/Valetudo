@@ -288,10 +288,22 @@ class CommandQueueCapability extends ValetudoBasedCapability {
             busyObserved: false
         };
 
+        // A command sent to a paused robot with nothing else queued replaces the paused job,
+        // just like it would without the queue. Commands queued before the pause keep waiting.
+        const replacesPausedJob = this.runningId === undefined &&
+            this.actions.length === 0 &&
+            this.getStatusValue() === StatusStateAttribute.VALUE.PAUSED &&
+            !this.commandsBlocked();
+
         this.actions.push(action);
         this.persist();
         this.emitQueueUpdated();
-        this.evaluate();
+
+        if (replacesPausedJob) {
+            this.dispatch(action);
+        } else {
+            this.evaluate();
+        }
 
         return action.id;
     }
