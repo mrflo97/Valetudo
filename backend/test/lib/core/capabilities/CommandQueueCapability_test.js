@@ -57,6 +57,8 @@ describe("CommandQueueCapability", () => {
     let robot;
     let queue;
     let originalSettleDelay;
+    let originalDockedSettleDelay;
+    let originalStartRetryInterval;
 
     beforeEach(async () => {
         directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "command-queue-test-"));
@@ -105,13 +107,18 @@ describe("CommandQueueCapability", () => {
         robot = createRobot({directory: directory, status: STATUS.DOCKED, capabilities: capabilities});
 
         originalSettleDelay = CommandQueueCapability.SETTLE_DELAY_MS;
+        originalDockedSettleDelay = CommandQueueCapability.DOCKED_SETTLE_DELAY_MS;
+        originalStartRetryInterval = CommandQueueCapability.START_RETRY_INTERVAL_MS;
         CommandQueueCapability.SETTLE_DELAY_MS = 0;
+        CommandQueueCapability.DOCKED_SETTLE_DELAY_MS = 0;
 
         queue = new CommandQueueCapability({robot: robot});
     });
 
     afterEach(async () => {
         CommandQueueCapability.SETTLE_DELAY_MS = originalSettleDelay;
+        CommandQueueCapability.DOCKED_SETTLE_DELAY_MS = originalDockedSettleDelay;
+        CommandQueueCapability.START_RETRY_INTERVAL_MS = originalStartRetryInterval;
         await queue.shutdown();
         await fs.promises.rm(directory, {recursive: true, force: true});
     });
@@ -247,6 +254,83 @@ describe("CommandQueueCapability", () => {
         assert.equal(capabilities.BasicControlCapability.homeCalls.length, 0);
         assert.equal(queue.getState().actions.length, 0);
         assert.equal(queue.getState().runningId, undefined);
+    });
+
+    it("runs a cleaning job queued behind home once the robot has docked", async () => {
+        robot.setStatus(STATUS.IDLE);
+        queue.enqueueHome();
+        await tick();
+
+        assert.equal(capabilities.BasicControlCapability.homeCalls.length, 1);
+
+        queue.enqueueSegmentClean({segmentIds: ["2"]});
+        await tick();
+
+        assert.equal(capabilities.MapSegmentationCapability.calls.length, 0);
+
+        robot.setStatus(STATUS.DOCKED);
+        await tick();
+
+        assert.deepEqual(capabilities.MapSegmentationCapability.calls, [["2"]]);
+    });
+
+    it("waits longer before dispatching right after the robot docked", async () => {
+        CommandQueueCapability.DOCKED_SETTLE_DELAY_MS = 50;
+        robot.setStatus(STATUS.CLEANING);
+        queue.enqueueGoTo({x: 1, y: 1});
+
+        robot.setStatus(STATUS.DOCKED);
+        await tick();
+
+        assert.equal(capabilities.GoToLocationCapability.calls.length, 0);
+
+        await new Promise(resolve => {
+            setTimeout(resolve, 80);
+        });
+
+        assert.equal(capabilities.GoToLocationCapability.calls.length, 1);
+    });
+
+    it("resends a command that the robot silently ignored", async () => {
+        CommandQueueCapability.START_RETRY_INTERVAL_MS = 20;
+
+        let ignore = true;
+        capabilities.ZoneCleaningCapability.start = async () => {
+            capabilities.ZoneCleaningCapability.calls.push(true);
+
+            if (!ignore) {
+                robot.setStatus(STATUS.CLEANING);
+            }
+        };
+
+        queue.enqueueZoneClean({
+            zones: [{
+                points: {
+                    pA: {x: 0, y: 0},
+                    pB: {x: 1, y: 0},
+                    pC: {x: 1, y: 1},
+                    pD: {x: 0, y: 1}
+                }
+            }]
+        });
+        await tick();
+
+        assert.equal(capabilities.ZoneCleaningCapability.calls.length, 1);
+
+        ignore = false;
+        await new Promise(resolve => {
+            setTimeout(resolve, 35);
+        });
+
+        assert.equal(capabilities.ZoneCleaningCapability.calls.length, 2);
+
+        await new Promise(resolve => {
+            setTimeout(resolve, 60);
+        });
+
+        // Once the robot is busy, it is not sent again
+        assert.equal(capabilities.ZoneCleaningCapability.calls.length, 2);
+        assert.equal(queue.getState().actions[0].state, CommandQueueCapability.COMMAND_STATE.RUNNING);
     });
 
     it("clears the queue on cancelAll", async () => {

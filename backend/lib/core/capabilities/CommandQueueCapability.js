@@ -39,6 +39,7 @@ class CommandQueueCapability extends ValetudoBasedCapability {
         this.readySince = undefined;
         this.settleTimer = undefined;
         this.startTimeoutTimer = undefined;
+        this.startRetryTimer = undefined;
         this.runTimeoutTimer = undefined;
         /** @type {Set<(state: object) => void>} */
         this.listeners = new Set();
@@ -494,7 +495,12 @@ class CommandQueueCapability extends ValetudoBasedCapability {
             this.readySince = Date.now();
         }
 
-        const remaining = CommandQueueCapability.SETTLE_DELAY_MS - (Date.now() - this.readySince);
+        // Right after docking, the firmware silently ignores new commands for a while (e.g. while charging
+        // starts or the auto-empty dock runs), so a docked robot gets a longer settle delay.
+        const settleDelay = status === StatusStateAttribute.VALUE.DOCKED ?
+            CommandQueueCapability.DOCKED_SETTLE_DELAY_MS :
+            CommandQueueCapability.SETTLE_DELAY_MS;
+        const remaining = settleDelay - (Date.now() - this.readySince);
 
         if (remaining <= 0) {
             this.dispatch(next);
@@ -517,6 +523,7 @@ class CommandQueueCapability extends ValetudoBasedCapability {
         action.state = CommandQueueCapability.COMMAND_STATE.RUNNING;
         action.startedAt = new Date().toISOString();
         action.busyObserved = false;
+        action.attempts = 1;
 
         if (
             action.type === CommandQueueCapability.COMMAND_TYPE.HOME &&
@@ -543,11 +550,52 @@ class CommandQueueCapability extends ValetudoBasedCapability {
             this.failRunning("Command did not finish in time");
         }, CommandQueueCapability.RUN_TIMEOUT_MS);
 
+        this.scheduleStartRetry(action);
+
         try {
             await this.execute(action);
         } catch (e) {
             this.failRunning(e?.message ?? `${e}`);
         }
+    }
+
+    /**
+     * The firmware may accept a command but silently drop it, for example right after docking.
+     * If the robot is still idle after a while, the command is sent again.
+     *
+     * @private
+     * @param {QueuedCommand} action
+     */
+    scheduleStartRetry(action) {
+        if (action.attempts >= CommandQueueCapability.MAX_START_ATTEMPTS) {
+            return;
+        }
+
+        this.startRetryTimer = setTimeout(async () => {
+            this.startRetryTimer = undefined;
+
+            if (
+                this.runningId !== action.id ||
+                action.busyObserved ||
+                !CommandQueueCapability.READY_STATUSES.includes(this.getStatusValue()) ||
+                this.commandsBlocked()
+            ) {
+                return;
+            }
+
+            action.attempts++;
+            Logger.info(`CommandQueueCapability: Robot did not start ${action.type}. Resending (attempt ${action.attempts})`);
+
+            this.scheduleStartRetry(action);
+
+            try {
+                await this.execute(action);
+            } catch (e) {
+                if (this.runningId === action.id) {
+                    this.failRunning(e?.message ?? `${e}`);
+                }
+            }
+        }, CommandQueueCapability.START_RETRY_INTERVAL_MS);
     }
 
     /**
@@ -818,6 +866,11 @@ class CommandQueueCapability extends ValetudoBasedCapability {
             this.startTimeoutTimer = undefined;
         }
 
+        if (this.startRetryTimer) {
+            clearTimeout(this.startRetryTimer);
+            this.startRetryTimer = undefined;
+        }
+
         if (this.runTimeoutTimer) {
             clearTimeout(this.runTimeoutTimer);
             this.runTimeoutTimer = undefined;
@@ -940,6 +993,9 @@ CommandQueueCapability.CLEANING_COMMAND_TYPES = [
 CommandQueueCapability.BLOCKING_CAPABILITY_TYPE = "S7MapToolsCapability";
 
 CommandQueueCapability.SETTLE_DELAY_MS = 3000;
+CommandQueueCapability.DOCKED_SETTLE_DELAY_MS = 10 * 1000;
+CommandQueueCapability.START_RETRY_INTERVAL_MS = 25 * 1000;
+CommandQueueCapability.MAX_START_ATTEMPTS = 4;
 CommandQueueCapability.START_TIMEOUT_MS = 120 * 1000;
 CommandQueueCapability.RUN_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 CommandQueueCapability.MAX_QUEUE_LENGTH = 50;
@@ -956,4 +1012,5 @@ module.exports = CommandQueueCapability;
  * @property {string} [startedAt]
  * @property {string} [lastError]
  * @property {boolean} busyObserved
+ * @property {number} [attempts]
  */
